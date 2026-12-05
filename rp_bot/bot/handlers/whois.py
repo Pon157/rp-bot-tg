@@ -10,17 +10,25 @@
 комментария — работает только для модераторов/админов, никакой другой
 командой (в том числе игрой «ботяра кто ...» из bot/handlers/fun.py) это не
 делается.
+
+Сама карточка — чувствительная информация (особенно деанонимизация), поэтому
+бот присылает её запросившему модератору в личные сообщения, а в чате/группе
+обсуждений оставляет только короткое подтверждение без подробностей. Строки
+карточки собраны таблицей (rtable), а не просто через "\\n".join(...) — голый
+перенос строки внутри rich-сообщения схлопывается в пробел, и без таблицы
+всё поле уезжает в одну нечитаемую простыню текста.
 """
 from __future__ import annotations
 
 import re
 
 from aiogram import Router, F
+from aiogram.exceptions import TelegramForbiddenError
 from aiogram.types import Message
 
 from bot import repo
 from bot.emojis import e
-from bot.rich import reply_rich
+from bot.rich import reply_rich, send_rich, rtable
 from bot.moderation import can_moderate
 from bot.utils.formatting import esc, fmt_date, mention
 from bot.utils.targets import Person, target_and_rest
@@ -48,37 +56,59 @@ def _who_line(person: Person) -> str:
 
 
 async def _card(person: Person) -> str:
+    """Карточка пользователя: заголовок + таблица из двух колонок (строки гарантированно
+    переносятся — в отличие от обычного "\\n" внутри rich-сообщения)."""
+    header = f"{e('person')} <b>Whois</b> {_who_line(person)}\n"
     row = await repo.get_user(person.id)
-    lines = [f"{e('person')} <b>Whois</b> {_who_line(person)}"]
-    lines.append(f"{e('info')} ID: <code>{person.id}</code>")
 
     if row is None:
-        lines.append(f"{e('warn')} Этот пользователь ещё не писал в чате (данных нет).")
-        return "\n".join(lines)
+        return header + f"{e('warn')} Этот пользователь ещё не писал в чате (данных нет).\n{e('info')} ID: <code>{person.id}</code>"
 
     role = row["role"] or ("админ" if await repo.is_admin(person.id) else "участник")
-    lines.append(f"{e('trophy')} Роль: <b>{esc(role)}</b>")
-    lines.append(f"{e('warn')} Варны: <b>{row['warns']}</b>")
+    pairs = [
+        ("ID", f"<code>{person.id}</code>"),
+        ("Роль", f"<b>{esc(role)}</b>"),
+        ("Варны", f"<b>{row['warns']}</b>"),
+    ]
     if row["banned"]:
-        lines.append("🚫 В бане")
+        pairs.append(("Бан", "🚫 да"))
     if row["muted_until"]:
-        lines.append(f"🔇 Мут до: <b>{fmt_date(row['muted_until'])}</b>")
-    lines.append(f"{e('calendar')} В чате с: <b>{fmt_date(row['joined_at'])}</b>")
-    lines.append(f"{e('chat')} Сообщений всего: <b>{row['messages_total']}</b>")
+        pairs.append(("Мут до", f"<b>{fmt_date(row['muted_until'])}</b>"))
+    pairs.append(("В чате с", f"<b>{fmt_date(row['joined_at'])}</b>"))
+    pairs.append(("Сообщений всего", f"<b>{row['messages_total']}</b>"))
 
     balance = await repo.get_balance(person.id)
-    lines.append(f"{e('coin')} Баланс: <b>{balance}</b>")
+    pairs.append(("Баланс", f"<b>{balance}</b>"))
 
     pet = await repo.get_pet(person.id)
     if pet:
-        lines.append(f"🐾 Питомец: <b>{esc(pet['name'])}</b> ({pet['species']}, ур. {pet['level']})")
+        pairs.append(("Питомец", f"<b>{esc(pet['name'])}</b> ({esc(pet['species'])}, ур. {pet['level']})"))
 
-    return "\n".join(lines)
+    table = rtable(["Параметр", "Значение"], [[k, v] for k, v in pairs], align=["left", "left"])
+    return header + table
+
+
+async def _deliver(message: Message, html: str) -> None:
+    """Отправляет чувствительный ответ запросившему модератору в личку; в чате,
+    где был задан вопрос, оставляет только короткое подтверждение без деталей."""
+    mod_id = message.from_user.id if message.from_user else None
+    if mod_id is None:
+        return
+    try:
+        await send_rich(message.bot, mod_id, html)
+    except TelegramForbiddenError:
+        await reply_rich(
+            message,
+            f"{e('warn')} Не получилось написать вам в личку — сначала откройте диалог с ботом "
+            f"(напишите ему /start), а потом повторите whois.",
+        )
+        return
+    await reply_rich(message, f"{e('check')} Отправил результат вам в личные сообщения.")
 
 
 async def _try_deanonymize(message: Message) -> bool:
-    """Если это ответ на анонимный комментарий бота — показывает, кто его написал,
-    и возвращает True. Иначе ничего не делает и возвращает False."""
+    """Если это ответ на анонимный комментарий бота — присылает в личку модератору,
+    кто его написал, и возвращает True. Иначе ничего не делает и возвращает False."""
     if not await _is_anon_comment(message):
         return False
     rm = message.reply_to_message
@@ -90,10 +120,10 @@ async def _try_deanonymize(message: Message) -> bool:
     if row:
         person = Person(row["user_id"], row["first_name"], row["username"])
     card = await _card(person)
-    await reply_rich(
+    await _deliver(
         message,
-        "👁 Этот анонимный комментарий написал:\n\n" + card +
-        f"\n\n{e('info')} Чтобы запретить ему писать анонимные комментарии: "
+        f"👁 Этот анонимный комментарий написал:\n\n{card}\n\n"
+        f"{e('info')} Чтобы запретить ему писать анонимные комментарии: "
         f"<code>забанить анона {person.id}</code>",
     )
     return True
@@ -123,4 +153,4 @@ async def cmd_whois(message: Message) -> None:
             "• по ID: <code>whois 123456789</code>",
         )
         return
-    await reply_rich(message, await _card(target))
+    await _deliver(message, await _card(target))
