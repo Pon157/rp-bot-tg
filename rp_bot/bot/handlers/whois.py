@@ -13,6 +13,8 @@
 """
 from __future__ import annotations
 
+import re
+
 from aiogram import Router, F
 from aiogram.types import Message
 
@@ -97,7 +99,10 @@ async def _try_deanonymize(message: Message) -> bool:
     return True
 
 
-@router.message(F.text.regexp(r"(?i)^whois\b"))
+TRIGGER = re.compile(r"(?i)^/?whois(@\w+)?\b")
+
+
+@router.message(F.text.regexp(TRIGGER.pattern))
 async def cmd_whois(message: Message) -> None:
     if not await _is_mod(message):
         return  # обычным участникам молча не отвечаем, как и остальные команды модерации
@@ -106,7 +111,8 @@ async def cmd_whois(message: Message) -> None:
         return
 
     text = message.text or ""
-    args = text[len("whois"):].strip()
+    m = TRIGGER.match(text)
+    args = text[m.end():].strip() if m else ""
     target, _ = await target_and_rest(message, args)
     if target is None:
         await reply_rich(
