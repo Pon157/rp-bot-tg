@@ -6,7 +6,10 @@
 
 Отдельно: если ответить командой whois на опубликованный ботом анонимный
 комментарий (под постом канала), бот деанонимизирует автора и покажет, кто
-его реально написал — это и есть «посмотреть, кто написал».
+его реально написал. Это единственный способ узнать автора анонимного
+комментария — работает только для модераторов/админов, никакой другой
+командой (в том числе игрой «ботяра кто ...» из bot/handlers/fun.py) это не
+делается.
 """
 from __future__ import annotations
 
@@ -21,6 +24,14 @@ from bot.utils.formatting import esc, fmt_date, mention
 from bot.utils.targets import Person, target_and_rest
 
 router = Router(name="whois")
+
+
+async def _is_mod(message: Message) -> bool:
+    if message.sender_chat and message.sender_chat.id == message.chat.id:
+        return True
+    if not message.from_user:
+        return False
+    return await can_moderate(message.bot, message.chat.id, message.from_user.id)
 
 
 async def _is_anon_comment(message: Message) -> bool:
@@ -63,30 +74,36 @@ async def _card(person: Person) -> str:
     return "\n".join(lines)
 
 
+async def _try_deanonymize(message: Message) -> bool:
+    """Если это ответ на анонимный комментарий бота — показывает, кто его написал,
+    и возвращает True. Иначе ничего не делает и возвращает False."""
+    if not await _is_anon_comment(message):
+        return False
+    rm = message.reply_to_message
+    author = await repo.get_anon_comment_author(rm.chat.id, rm.message_id)
+    if author is None:
+        return False
+    person = Person(author["author_user_id"])
+    row = await repo.get_user(person.id)
+    if row:
+        person = Person(row["user_id"], row["first_name"], row["username"])
+    card = await _card(person)
+    await reply_rich(
+        message,
+        "👁 Этот анонимный комментарий написал:\n\n" + card +
+        f"\n\n{e('info')} Чтобы запретить ему писать анонимные комментарии: "
+        f"<code>забанить анона {person.id}</code>",
+    )
+    return True
+
+
 @router.message(F.text.regexp(r"(?i)^whois\b"))
 async def cmd_whois(message: Message) -> None:
-    if message.sender_chat and message.sender_chat.id == message.chat.id:
-        is_mod = True
-    elif not message.from_user:
-        is_mod = False
-    else:
-        is_mod = await can_moderate(message.bot, message.chat.id, message.from_user.id)
-    if not is_mod:
+    if not await _is_mod(message):
         return  # обычным участникам молча не отвечаем, как и остальные команды модерации
 
-    # ответ на анонимный комментарий бота -> деанонимизация автора
-    if await _is_anon_comment(message):
-        rm = message.reply_to_message
-        author = await repo.get_anon_comment_author(rm.chat.id, rm.message_id)
-        if author is not None:
-            person = Person(author["author_user_id"])
-            row = await repo.get_user(person.id)
-            if row:
-                person = Person(row["user_id"], row["first_name"], row["username"])
-            card = await _card(person)
-            await reply_rich(message, "👁 Этот анонимный комментарий написал:\n\n" + card)
-            return
-        # это не наш анонимный комментарий (или запись не найдена) — продолжаем как обычный whois
+    if await _try_deanonymize(message):
+        return
 
     text = message.text or ""
     args = text[len("whois"):].strip()

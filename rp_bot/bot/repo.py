@@ -798,18 +798,20 @@ async def get_pet(user_id: int) -> aiosqlite.Row | None:
         return await cur.fetchone()
 
 
-async def create_pet(user_id: int, name: str, species: str) -> None:
+async def create_pet(user_id: int, name: str, species: str, rarity: str, income_per_day: int) -> None:
     now = _now()
     async with _conn() as db:
         await db.execute(
-            """INSERT INTO pets (user_id, name, species, hunger, happiness, energy, level, xp,
-                                  created_at, last_tick_at)
-               VALUES (?, ?, ?, 80, 80, 80, 1, 0, ?, ?)
+            """INSERT INTO pets (user_id, name, species, rarity, income_per_day, hunger, happiness, energy,
+                                  level, xp, is_asleep, sleep_started_at, last_income_at, created_at, last_tick_at)
+               VALUES (?, ?, ?, ?, ?, 80, 80, 80, 1, 0, 0, NULL, ?, ?, ?)
                ON CONFLICT(user_id) DO UPDATE SET
-                 name=excluded.name, species=excluded.species, hunger=80, happiness=80, energy=80,
-                 level=1, xp=0, created_at=excluded.created_at, last_tick_at=excluded.last_tick_at,
+                 name=excluded.name, species=excluded.species, rarity=excluded.rarity,
+                 income_per_day=excluded.income_per_day, hunger=80, happiness=80, energy=80,
+                 level=1, xp=0, is_asleep=0, sleep_started_at=NULL, last_income_at=excluded.last_income_at,
+                 created_at=excluded.created_at, last_tick_at=excluded.last_tick_at,
                  last_fed_at=NULL, last_played_at=NULL, last_walked_at=NULL""",
-            (user_id, name, species, now, now),
+            (user_id, name, species, rarity, income_per_day, now, now, now),
         )
         await db.commit()
 
@@ -867,6 +869,40 @@ async def pets_count() -> int:
         return row["c"] if row else 0
 
 
+async def all_pets() -> list[aiosqlite.Row]:
+    async with _conn() as db:
+        cur = await db.execute("SELECT * FROM pets")
+        return await cur.fetchall()
+
+
+async def feed_pet_reset(user_id: int) -> aiosqlite.Row:
+    """Кормление: сбрасывает голод/сон и штамп кормления (используется и статами, и антисном)."""
+    now = _now()
+    async with _conn() as db:
+        await db.execute(
+            "UPDATE pets SET last_fed_at=?, is_asleep=0, sleep_started_at=NULL WHERE user_id=?",
+            (now, user_id),
+        )
+        await db.commit()
+        cur = await db.execute("SELECT * FROM pets WHERE user_id=?", (user_id,))
+        return await cur.fetchone()
+
+
+async def set_pet_asleep(user_id: int) -> None:
+    async with _conn() as db:
+        await db.execute(
+            "UPDATE pets SET is_asleep=1, sleep_started_at=? WHERE user_id=?",
+            (_now(), user_id),
+        )
+        await db.commit()
+
+
+async def mark_pet_income(user_id: int, at_iso: str) -> None:
+    async with _conn() as db:
+        await db.execute("UPDATE pets SET last_income_at=? WHERE user_id=?", (at_iso, user_id))
+        await db.commit()
+
+
 # ------------------------------------------------- анонимные комментарии ----
 
 async def save_anon_comment_target(token: str, group_chat_id: int, group_message_id: int) -> None:
@@ -902,6 +938,34 @@ async def get_anon_comment_author(group_chat_id: int, message_id: int) -> aiosql
             (group_chat_id, message_id),
         )
         return await cur.fetchone()
+
+
+async def ban_anon_user(user_id: int, reason: str, by_admin: int | None) -> None:
+    async with _conn() as db:
+        await db.execute(
+            "INSERT OR REPLACE INTO anon_banned (user_id, reason, by_admin, created_at) VALUES (?, ?, ?, ?)",
+            (user_id, reason or None, by_admin, _now()),
+        )
+        await db.commit()
+
+
+async def unban_anon_user(user_id: int) -> bool:
+    async with _conn() as db:
+        cur = await db.execute("DELETE FROM anon_banned WHERE user_id=?", (user_id,))
+        await db.commit()
+        return cur.rowcount > 0
+
+
+async def is_anon_banned(user_id: int) -> aiosqlite.Row | None:
+    async with _conn() as db:
+        cur = await db.execute("SELECT * FROM anon_banned WHERE user_id=?", (user_id,))
+        return await cur.fetchone()
+
+
+async def list_anon_banned() -> list[aiosqlite.Row]:
+    async with _conn() as db:
+        cur = await db.execute("SELECT * FROM anon_banned ORDER BY created_at DESC")
+        return await cur.fetchall()
 
 
 async def get_blood_command_by_id(command_id: int):

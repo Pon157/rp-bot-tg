@@ -21,9 +21,9 @@ async def who_admin(message: Message) -> None:
     await message.reply("а тебя это ебать не должно")
 
 
-@router.message(F.text.regexp(r"(?i)^кто\s+(?P<q>.+)$"))
+@router.message(F.text.regexp(r"(?i)^ботяра[,:]?\s+кто\s+(?P<q>.+)$"))
 async def who_random(message: Message) -> None:
-    q = message.text.split(None, 1)[1].strip()
+    q = re.match(r"(?i)^ботяра[,:]?\s+кто\s+(.+)$", message.text).group(1).strip()
     if q.casefold() in ("я", "админ"):
         return  # обрабатывается другими хэндлерами
     rows = await repo.recent_users(30)
@@ -71,7 +71,7 @@ def _sections_static_tail():
         ("book", "Прочее", [
             ("правила", "правила чата"),
             ("варны", "ваши нарушения"),
-            ("кто <вопрос>", "случайный участник"),
+            ("ботяра кто <вопрос>", "случайный участник"),
             ("шанс <событие>", "случайный процент"),
             ("/links", "ссылки"),
             ("стараяверсия · новаяверсия", "ответы мне без таблиц (для старого Telegram) · с таблицами"),

@@ -168,16 +168,21 @@ CREATE TABLE IF NOT EXISTS pending_bans (
     created_at TEXT
 );
 
--- система питомцев: одно яйцо/питомец на пользователя
+-- система питомцев: один питомец на пользователя
 CREATE TABLE IF NOT EXISTS pets (
     user_id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
     species TEXT NOT NULL,
+    rarity TEXT NOT NULL DEFAULT 'обычный',
+    income_per_day INTEGER NOT NULL DEFAULT 0,  -- сколько монет в сутки приносит (фикс. при вылуплении)
     hunger INTEGER NOT NULL DEFAULT 80,     -- сытость 0..100
     happiness INTEGER NOT NULL DEFAULT 80,  -- счастье 0..100
     energy INTEGER NOT NULL DEFAULT 80,     -- энергия 0..100
     level INTEGER NOT NULL DEFAULT 1,
     xp INTEGER NOT NULL DEFAULT 0,
+    is_asleep INTEGER NOT NULL DEFAULT 0,   -- заснул из-за голода (не кормили 6+ дней)
+    sleep_started_at TEXT,                  -- когда заснул — 24 часа на то, чтобы покормить
+    last_income_at TEXT,                    -- когда последний раз начислялся доход
     created_at TEXT NOT NULL,
     last_tick_at TEXT NOT NULL,     -- когда в последний раз пересчитывали упадок характеристик
     last_fed_at TEXT,
@@ -201,6 +206,15 @@ CREATE TABLE IF NOT EXISTS anon_comment_authors (
     author_user_id INTEGER NOT NULL,
     created_at TEXT NOT NULL,
     PRIMARY KEY (group_chat_id, message_id)
+);
+
+-- бан на написание анонимных комментариев (независим от бана в самом чате:
+-- человек может не состоять в чате/группе обсуждений вовсе, тут просто флаг)
+CREATE TABLE IF NOT EXISTS anon_banned (
+    user_id INTEGER PRIMARY KEY,
+    reason TEXT,
+    by_admin INTEGER,
+    created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS mod_log (
@@ -241,6 +255,19 @@ async def init_db() -> None:
         cur = await db.execute("PRAGMA table_info(rp_commands)")
         if "variants" not in [r[1] for r in await cur.fetchall()]:
             await db.execute("ALTER TABLE rp_commands ADD COLUMN variants TEXT NOT NULL DEFAULT ''")
+        # миграция: старые базы питомцев получают колонки редкости/дохода/сна
+        cur = await db.execute("PRAGMA table_info(pets)")
+        pet_cols = [r[1] for r in await cur.fetchall()]
+        pet_migrations = [
+            ("rarity", "TEXT NOT NULL DEFAULT 'обычный'"),
+            ("income_per_day", "INTEGER NOT NULL DEFAULT 0"),
+            ("is_asleep", "INTEGER NOT NULL DEFAULT 0"),
+            ("sleep_started_at", "TEXT"),
+            ("last_income_at", "TEXT"),
+        ]
+        for col, decl in pet_migrations:
+            if pet_cols and col not in pet_cols:
+                await db.execute(f"ALTER TABLE pets ADD COLUMN {col} {decl}")
         # стартовый набор свободных RP-команд — один раз; удалённые потом не возвращаются
         cur = await db.execute("SELECT value FROM meta WHERE key='rp_seeded'")
         if await cur.fetchone() is None:

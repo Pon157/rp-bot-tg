@@ -94,6 +94,9 @@ async def start_deeplink(message: Message, command: CommandObject) -> None:
         await message.answer(f"{e('info')} Привет! Я бот чата. Открывайте меня по ссылке под постом канала, "
                               f"чтобы оставить анонимный комментарий.")
         return
+    if await repo.is_anon_banned(message.from_user.id):
+        await message.answer(f"{e('alert')} Вам запрещено писать анонимные комментарии.")
+        return
     token = payload[len("cmt_"):]
     target = await repo.get_anon_comment_target(token)
     if target is None:
@@ -122,6 +125,9 @@ async def cancel_comment(message: Message) -> None:
 async def receive_comment_text(message: Message) -> None:
     token = _pending.pop(message.from_user.id, None)
     if token is None:
+        return
+    if await repo.is_anon_banned(message.from_user.id):
+        await message.answer(f"{e('alert')} Вам запрещено писать анонимные комментарии.")
         return
     target = await repo.get_anon_comment_target(token)
     if target is None:
