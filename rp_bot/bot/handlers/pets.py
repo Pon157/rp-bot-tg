@@ -70,7 +70,7 @@ SPECIES_ICON = {
     "крыса": "🐀", "мышь": "🐭", "кролик": "🐰",
     "попугай": "🦜", "обезьянка": "🐒", "летучая мышь": "🦇", "лиса": "🦊",
     "горилла": "🦍", "полярный медведь": "🐻‍❄️", "тигр": "🐯", "кенгуру": "🦘",
-    "фенек": "🦊", "лошадь": "🐴", "сурикат": "🦫", "капибара": "🐹",
+    "фенек": "🦊", "лошадь": "🐴", "сурикат": "🐿️", "капибара": "🦫",
     "аксолотль": "🦎", "дракон": "🐲", "гидра": "🐍", "феникс": "🔥",
     "кицуне": "🦊",
 }
@@ -103,6 +103,13 @@ def _hours_since(iso: str | None) -> float:
     if not iso:
         return 10 ** 9  # «давным-давно», если кормления ещё не было
     return (dt.datetime.utcnow() - dt.datetime.fromisoformat(iso)).total_seconds() / 3600
+
+
+def hunger_percent(pet) -> int:
+    """Сытость: 100% при кормлении, линейно падает до 0% за NO_INCOME_AFTER_DAYS суток
+    (ровно тогда, когда питомец перестаёт приносить доход)."""
+    hours = _hours_since(pet["last_fed_at"] or pet["created_at"])
+    return max(0, min(100, round(100 - hours / (NO_INCOME_AFTER_DAYS * 24) * 100)))
 
 
 def _bar(value: int) -> str:
@@ -167,17 +174,23 @@ async def _tick_all(bot: Bot) -> None:
                 pass
             continue
 
-        # 3) доход начисляется, только пока покормлен не позднее NO_INCOME_AFTER_DAYS суток назад
-        if days_since_fed >= NO_INCOME_AFTER_DAYS or pet["income_per_day"] <= 0:
+        # 3) доход идёт только до момента «последнее кормление + NO_INCOME_AFTER_DAYS суток».
+        #    Целые монеты считаются через floor, а last_income_at сдвигается ровно на время,
+        #    которое «оплатили» — дробный остаток не теряется и не округляется вверх
+        #    (раньше round() выдавал низкодоходным питомцам почти вдвое больше нормы).
+        if pet["income_per_day"] <= 0:
             continue
-        last_income = pet["last_income_at"] or pet["created_at"]
-        elapsed_hours = _hours_since(last_income)
+        fed_at = dt.datetime.fromisoformat(pet["last_fed_at"] or pet["created_at"])
+        income_end = min(now, fed_at + dt.timedelta(days=NO_INCOME_AFTER_DAYS))
+        last_income = dt.datetime.fromisoformat(pet["last_income_at"] or pet["created_at"])
+        elapsed_hours = (income_end - last_income).total_seconds() / 3600
         if elapsed_hours <= 0:
             continue
-        amount = round(pet["income_per_day"] * elapsed_hours / 24)
+        amount = int(pet["income_per_day"] * elapsed_hours / 24)
         if amount > 0:
+            paid_until = last_income + dt.timedelta(hours=amount * 24 / pet["income_per_day"])
             await repo.add_coins(pet["user_id"], amount)
-            await repo.mark_pet_income(pet["user_id"], now.isoformat())
+            await repo.mark_pet_income(pet["user_id"], paid_until.isoformat())
 
 
 async def _ticked_pet(user_id: int):
@@ -189,7 +202,7 @@ async def _ticked_pet(user_id: int):
     hours = max(0.0, (dt.datetime.utcnow() - last_tick).total_seconds() / 3600)
     if hours <= 0:
         return pet
-    decay = {"hunger": 4, "happiness": 2, "energy": 3}
+    decay = {"hunger": 0, "happiness": 2, "energy": 3}  # сытость считается от last_fed_at (hunger_percent)
     hunger = max(0, pet["hunger"] - round(decay["hunger"] * hours))
     happiness = max(0, pet["happiness"] - round(decay["happiness"] * hours))
     energy = max(0, pet["energy"] - round(decay["energy"] * hours))
@@ -223,7 +236,7 @@ def _status_line(pet) -> str:
         f"{icon} <b>{esc(pet['name'])}</b> · {r_icon} {rarity} ({pet['species']})\n"
         f"Уровень {pet['level']} · опыт {pet['xp']}/{pet['level'] * 100}\n"
         f"{income_line}" + (f" (диапазон {lo}-{hi})" if hi else "") + "\n"
-        f"🍖 Сытость: {_bar(pet['hunger'])}\n"
+        f"🍖 Сытость: {_bar(hunger_percent(pet))}\n"
         f"💖 Счастье: {_bar(pet['happiness'])}\n"
         f"⚡ Энергия: {_bar(pet['energy'])}\n"
         f"{state}"
@@ -327,12 +340,14 @@ async def feed(message: Message) -> None:
         await reply_rich(message, f"{e('warn')} У вас пока нет питомца — купите яйцо («яйца»).")
         return
     was_asleep = bool(pet["is_asleep"])
+    # был ли питомец в «безрезультатном» состоянии (3+ суток без еды / спал) — тогда простой не оплачиваем
+    was_hungry = was_asleep or _hours_since(pet["last_fed_at"] or pet["created_at"]) >= NO_INCOME_AFTER_DAYS * 24
     left = 0.0 if was_asleep else _cooldown_left(pet["last_fed_at"], FEED_COOLDOWN_SEC)
     if left > 0:
         await reply_rich(message, f"{e('clock')} {esc(pet['name'])} ещё не проголодался: через {fmt_timedelta(left)}.")
         return
-    pet = await repo.pet_action(message.from_user.id, {"hunger": 35}, xp_gain=5, stamp_field="last_fed_at")
-    pet = await repo.feed_pet_reset(message.from_user.id)
+    pet = await repo.pet_action(message.from_user.id, {"hunger": 100}, xp_gain=5, stamp_field="last_fed_at")
+    pet = await repo.feed_pet_reset(message.from_user.id, reset_income=was_hungry)
     extra = f"\n{e('check')} Он проснулся и спасён!" if was_asleep else ""
     await reply_rich(message, f"🍖 Вы покормили {esc(pet['name'])}!{extra}\n\n{_status_line(pet)}")
 
@@ -371,6 +386,6 @@ async def walk(message: Message) -> None:
     if left > 0:
         await reply_rich(message, f"{e('clock')} {esc(pet['name'])} ещё не хочет гулять: через {fmt_timedelta(left)}.")
         return
-    pet = await repo.pet_action(message.from_user.id, {"happiness": 15, "energy": 20, "hunger": -10},
+    pet = await repo.pet_action(message.from_user.id, {"happiness": 15, "energy": 20},
                                 xp_gain=10, stamp_field="last_walked_at")
     await reply_rich(message, f"🚶 Вы погуляли с {esc(pet['name'])}!\n\n{_status_line(pet)}")

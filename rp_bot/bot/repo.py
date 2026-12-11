@@ -875,10 +875,14 @@ async def all_pets() -> list[aiosqlite.Row]:
         return await cur.fetchall()
 
 
-async def feed_pet_reset(user_id: int) -> aiosqlite.Row:
-    """Кормление: сбрасывает голод/сон и штамп кормления (используется и статами, и антисном)."""
+async def feed_pet_reset(user_id: int, reset_income: bool = False) -> aiosqlite.Row:
+    """Кормление: сбрасывает голод/сон и штамп кормления (используется и статами, и антисном).
+    reset_income=True — питомец был голодным/спал: отсчёт дохода начинается заново с этого момента,
+    чтобы за дни простоя монеты не начислялись задним числом."""
     now = _now()
     async with _conn() as db:
+        if reset_income:
+            await db.execute("UPDATE pets SET last_income_at=? WHERE user_id=?", (now, user_id))
         await db.execute(
             "UPDATE pets SET last_fed_at=?, is_asleep=0, sleep_started_at=NULL WHERE user_id=?",
             (now, user_id),
