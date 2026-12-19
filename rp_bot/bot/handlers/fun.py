@@ -10,6 +10,7 @@ from aiogram.types import Message
 from bot import repo
 from bot.config import settings
 from bot.emojis import e
+from bot.handlers.pets import EGGS, FEED_COOLDOWN_SEC, PLAY_COOLDOWN_SEC, WALK_COOLDOWN_SEC
 from bot.rich import answer_rich, rtable
 from bot.utils.formatting import esc, fmt_timedelta, quote, user_link
 
@@ -58,13 +59,45 @@ def _sections_static_head():
     ]
 
 
+def _egg_rows() -> list:
+    rows = [("яйца", "список яиц с ценами и тем, кто может вылупиться (или «магазин яиц», «купить яйцо»)")]
+    for key, (_title, price, rarity, pool) in EGGS.items():
+        effect = f"{price} монет"
+        if pool is None:
+            effect += ": 50% кицуне, 50% пусто (монеты не возвращаются)"
+        rows.append((f"купить {key} яйцо", effect))
+    return rows
+
+
+def _hours(sec: int) -> str:
+    h = sec // 3600
+    word = "час" if h % 10 == 1 and h != 11 else "часа" if h % 10 in (2, 3, 4) and h not in (12, 13, 14) else "часов"
+    return f"{h} {word}"
+
+
+def _pet_rows() -> list:
+    return [
+        ("питомец", "мой питомец, питомцы", "нет", "Показывает статус: сытость, счастье, энергию, доход и состояние"),
+        ("покормить", "кормить, покормить питомца", _hours(FEED_COOLDOWN_SEC),
+         "Сытость 100%, +5 опыта. Будит спящего питомца и спасает его"),
+        ("играть", "играть с питомцем, поиграть", _hours(PLAY_COOLDOWN_SEC),
+         "Счастье +25, энергия −15, +8 опыта. Нужно минимум 10 энергии"),
+        ("гулять", "погулять, гулять с питомцем, выгулять питомца", _hours(WALK_COOLDOWN_SEC),
+         "Счастье +15, энергия +20, сытость −10, +10 опыта"),
+        ("назвать питомца Рекс", "", "нет", "Переименовывает питомца (до 32 символов)"),
+    ]
+
+
 def _sections_static_tail():
     return [
         ("coin", "Монеты и игры", [
             ("фарма / ферма", "монеты раз в 4 часа"),
             ("баланс", "ваши монеты"),
+            ("передать 100", "передать монеты: ответом на сообщение, либо «передать @ник 100» / «передать ID 100»"),
             ("кости, дуэль, монеточка, пианино", "игры; добавьте «ставка 50» — на монеты, иначе на наказание"),
         ]),
+        ("gift", "Яйца", _egg_rows()),
+        ("heart", "Питомцы", _pet_rows(), ["Команда", "Варианты", "Кулдаун", "Эффект"]),
         ("megaphone", "Репорты", [
             ("репорт причина", "ответом на сообщение нарушителя; карточка уходит модераторам в личку"),
         ]),
@@ -81,6 +114,10 @@ def _sections_static_tail():
             ("мут 2ч причина · размут", "срок: 30м, 2ч, 1д, навсегда"),
             ("бан · разбан · кик", "блокировка"),
             ("муты · баны", "списки"),
+            ("выдать монеты @ник 500", "выдать монеты (или ответом: «выдать монеты 500»)"),
+            ("забрать монеты @ник 500", "забрать монеты"),
+            ("whois", "карточка участника (ответом, @ник или ID); на анон-комментарий — автор. "
+                      "В личке бота: /whois ссылка на сообщение"),
         ]),
     ]
 
@@ -126,10 +163,18 @@ async def help_cmd(message: Message) -> None:
              "<i>Кого-то указываем ответом на его сообщение или через @ник (человек должен хоть раз писать в чат).</i>\n")
     sections = await build_help_sections()
     rich, classic = [intro], [intro]
-    for emoji, title, items in sections:
+    for section in sections:
+        emoji, title, items = section[:3]
+        headers = section[3] if len(section) > 3 else ["Команда", "Что делает"]
         head = f"\n{e(emoji)} <b>{title}</b>\n"
-        rich.append(head + rtable(["Команда", "Что делает"], [[f"<code>{esc(c)}</code>", esc(d)] for c, d in items]))
-        classic.append(head + quote("\n".join(f"<code>{esc(c)}</code> — {esc(d)}" for c, d in items)))
+        first_is_cmd = lambda row: [f"<code>{esc(row[0])}</code>"] + [esc(c) for c in row[1:]]
+        rich.append(head + rtable(headers, [first_is_cmd(r) for r in items]))
+        if len(headers) == 2:
+            lines = [f"<code>{esc(c)}</code> — {esc(d)}" for c, d in items]
+        else:
+            lines = [f"<code>{esc(r[0])}</code> — {esc(r[-1])}" + (f" (кулдаун: {esc(r[2])})" if r[2] != "нет" else "")
+                     for r in items]
+        classic.append(head + quote("\n".join(lines)))
     await answer_rich(message, "".join(rich), fallback="".join(classic))
 
 
