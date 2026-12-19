@@ -92,7 +92,29 @@ async def user_search(request: Request, q: str = ""):
     if q:
         row = await repo.get_user_by_username(q) if not q.lstrip("-").isdigit() else await repo.get_user(int(q))
     history = await repo.user_mod_log(row["user_id"], 100) if row else []
-    return templates.TemplateResponse("user.html", {"request": request, "q": q, "user": row, "history": history})
+    balance = await repo.get_balance(row["user_id"]) if row else 0
+    return templates.TemplateResponse(
+        "user.html", {"request": request, "q": q, "user": row, "history": history, "balance": balance})
+
+
+@app.post("/user/{user_id}/coins")
+async def user_coins(request: Request, user_id: int, op: str = Form(...), amount: int = Form(...)):
+    """Выдать / забрать / установить баланс красных монет. Бот и панель работают с одной sqlite-базой,
+    поэтому изменение видно в боте сразу."""
+    if (r := require_login(request)):
+        return r
+    if op not in {"give", "take", "set"} or amount < 0 or amount > 10_000_000:
+        raise HTTPException(status_code=400, detail="Некорректная операция или сумма")
+    if await repo.get_user(user_id) is None:
+        raise HTTPException(status_code=404, detail="Пользователь не найден")
+    if op == "give":
+        await repo.add_coins(user_id, amount)
+    elif op == "take":
+        await repo.add_coins(user_id, -amount)
+    else:
+        current = await repo.get_balance(user_id)
+        await repo.add_coins(user_id, amount - current)
+    return RedirectResponse(f"/user?q={user_id}", status_code=303)
 
 
 @app.post("/user/{user_id}/action")

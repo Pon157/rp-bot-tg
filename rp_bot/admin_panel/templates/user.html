@@ -30,6 +30,23 @@
 </div>
 
 <div class="panel">
+  <h2>Монеты</h2>
+  <p>Баланс: <b>{{ balance }}</b> красных монет</p>
+  <form method="post" action="/user/{{ user['user_id'] }}/coins">
+    <label>Действие</label>
+    <select name="op">
+      <option value="give">Выдать</option>
+      <option value="take">Забрать</option>
+      <option value="set">Установить баланс</option>
+    </select>
+    <label>Количество монет</label>
+    <input type="number" name="amount" min="0" max="10000000" value="100" required>
+    <button type="submit">Применить</button>
+  </form>
+  <p class="muted">Изменение вступает в силу сразу. Пользователю в чат уведомление не отправляется.</p>
+</div>
+
+<div class="panel">
   <h2>Выдать наказание</h2>
   <form method="post" action="/user/{{ user['user_id'] }}/action">
     <label>Действие</label>

@@ -122,6 +122,24 @@ async def try_take_coins(user_id: int, amount: int) -> bool:
         return True
 
 
+async def transfer_coins(from_id: int, to_id: int, amount: int) -> bool:
+    """Атомарно переводит монеты от одного пользователя другому. False — не хватает средств."""
+    if amount <= 0 or from_id == to_id:
+        return False
+    async with _conn() as db:
+        await db.execute("INSERT OR IGNORE INTO coins (user_id, red_coins) VALUES (?, 0)", (to_id,))
+        cur = await db.execute(
+            "UPDATE coins SET red_coins = red_coins - ? WHERE user_id=? AND red_coins >= ?",
+            (amount, from_id, amount),
+        )
+        if cur.rowcount != 1:
+            await db.rollback()
+            return False
+        await db.execute("UPDATE coins SET red_coins = red_coins + ? WHERE user_id=?", (amount, to_id))
+        await db.commit()
+        return True
+
+
 async def get_last_farm_at(user_id: int) -> dt.datetime | None:
     async with _conn() as db:
         cur = await db.execute("SELECT last_farm_at FROM coins WHERE user_id=?", (user_id,))
@@ -875,14 +893,10 @@ async def all_pets() -> list[aiosqlite.Row]:
         return await cur.fetchall()
 
 
-async def feed_pet_reset(user_id: int, reset_income: bool = False) -> aiosqlite.Row:
-    """Кормление: сбрасывает голод/сон и штамп кормления (используется и статами, и антисном).
-    reset_income=True — питомец был голодным/спал: отсчёт дохода начинается заново с этого момента,
-    чтобы за дни простоя монеты не начислялись задним числом."""
+async def feed_pet_reset(user_id: int) -> aiosqlite.Row:
+    """Кормление: сбрасывает голод/сон и штамп кормления (используется и статами, и антисном)."""
     now = _now()
     async with _conn() as db:
-        if reset_income:
-            await db.execute("UPDATE pets SET last_income_at=? WHERE user_id=?", (now, user_id))
         await db.execute(
             "UPDATE pets SET last_fed_at=?, is_asleep=0, sleep_started_at=NULL WHERE user_id=?",
             (now, user_id),
